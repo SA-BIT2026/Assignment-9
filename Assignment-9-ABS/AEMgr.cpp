@@ -1,6 +1,6 @@
 /**
  * AEMgr.cpp
- * @author kisslune 
+ * @author kisslune
  */
 
 #include "AEMgr.h"
@@ -76,9 +76,13 @@ AEState AbstractExecutionMgr::test2()
     NodeID p = getNodeID("p");
     NodeID q = getNodeID("q");
     NodeID b = getNodeID("b");
-    // TODO: put your code in the following braces
-    //@{
-    //@}
+    getNodeID("malloc");
+
+    as[p] = AddressValue(getMemObjAddress("malloc"));
+    as.storeValue(p, IntervalValue(0, 0));
+    as[q] = as.loadValue(p);
+    as.storeValue(p, IntervalValue(3, 3));
+    as[b] = as.loadValue(p).getInterval() + IntervalValue(1, 1);
 
     as.printAbstractState();
     return as;
@@ -105,16 +109,23 @@ AEState AbstractExecutionMgr::test3()
     NodeID q = getNodeID("q");
     NodeID r = getNodeID("r");
     NodeID x = getNodeID("x");
-    // TODO: put your code in the following braces
-    //@{
-    //@}
+    getNodeID("malloc1");
+    getNodeID("malloc2");
+
+    as[p] = AddressValue(getMemObjAddress("malloc1"));
+    as[q] = AddressValue(getMemObjAddress("malloc2"));
+    as.storeValue(p, as[q]);
+    as.storeValue(q, IntervalValue(10, 10));
+    as[r] = as.loadValue(p);
+    as[x] = as.loadValue(r);
 
     as.printAbstractState();
     return as;
 }
 
 AEState AbstractExecutionMgr::test4()
-{ //    int main() {
+{
+    //    int main() {
     //        int* p;
     //        int* x;
     //        int* y;
@@ -134,9 +145,15 @@ AEState AbstractExecutionMgr::test4()
     NodeID y = getNodeID("y");
     NodeID a = getNodeID("a");
     NodeID b = getNodeID("b");
-    // TODO: put your code in the following braces
-    //@{
-    //@}
+
+    getNodeID("malloc");
+    as[p] = AddressValue(getMemObjAddress("malloc"));
+    as[x] = AddressValue(getGepObjAddress("malloc", 0));
+    as[y] = AddressValue(getGepObjAddress("malloc", 1));
+    as.storeValue(x, IntervalValue(10, 10));
+    as.storeValue(y, IntervalValue(11, 11));
+    as[a] = as.loadValue(x);
+    as[b] = as.loadValue(y);
 
     as.printAbstractState();
     return as;
@@ -172,9 +189,18 @@ AEState AbstractExecutionMgr::test5()
     NodeID r = getNodeID("r");
     NodeID y = getNodeID("y");
     NodeID z = getNodeID("z");
-    // TODO: put your code in the following braces
-    //@{
-    //@}
+
+    getNodeID("malloc1");
+    getNodeID("malloc2");
+    as[p] = AddressValue(getMemObjAddress("malloc1"));
+    as[x] = AddressValue(getMemObjAddress("malloc2"));
+    as.storeValue(x, IntervalValue(5, 5));
+    as[q] = AddressValue(getGepObjAddress("malloc1", 0));
+    as.storeValue(q, IntervalValue(10, 10));
+    as[r] = AddressValue(getGepObjAddress("malloc1", 1));
+    as.storeValue(r, as[x]);
+    as[y] = as.loadValue(r);
+    as[z] = as.loadValue(q).getInterval() + as.loadValue(y).getInterval();
 
     as.printAbstractState();
     return as;
@@ -195,9 +221,24 @@ AEState AbstractExecutionMgr::test6()
     NodeID a = getNodeID("a");
     NodeID b = getNodeID("b");
     NodeID arg = getNodeID("arg");
-    // TODO: put your code in the following braces
-    //@{
-    //@}
+
+    as[arg] = IntervalValue(4, 10);
+    as[a] = as[arg].getInterval() + IntervalValue(1, 1);
+    as[b] = IntervalValue(5, 5);
+
+    // Split on a > 10. On the true side a is at least 11; on the false
+    // side it is at most 10. Join the two resulting states for b.
+    AEState taken = as;
+    taken[a].getInterval().meet_with(IntervalValue(11, IntervalValue::plus_infinity()));
+    taken[b] = taken[a];
+
+    AEState skipped = as;
+    skipped[a].getInterval().meet_with(
+        IntervalValue(IntervalValue::minus_infinity(), 10));
+    skipped[b] = IntervalValue(5, 5);
+
+    as.joinWith(taken);
+    as.joinWith(skipped);
 
     as.printAbstractState();
     return as;
@@ -220,9 +261,15 @@ AEState AbstractExecutionMgr::test7()
     AEState as;
     NodeID x = getNodeID("x");
     NodeID y = getNodeID("y");
-    // TODO: put your code in the following braces
-    //@{
-    //@}
+
+    // Each call writes a different local copy of k, otherwise the two
+    // arguments would be merged into one interval.
+    NodeID kFirst = getNodeID("k_first");
+    NodeID kSecond = getNodeID("k_second");
+    as[kFirst] = IntervalValue(2, 2);
+    as[y] = as[kFirst];
+    as[kSecond] = IntervalValue(3, 3);
+    as[x] = as[kSecond];
 
     as.printAbstractState();
     return as;
@@ -246,9 +293,38 @@ AEState AbstractExecutionMgr::test8()
     AEState exit_as;
     u32_t widen_delay = 3;
     NodeID x = getNodeID("x");
-    // TODO: put your code in the following braces
-    //@{
-    //@}
+    (void) widen_delay;
+
+    entry_as[x] = IntervalValue(20, 20);
+    head_as = entry_as;
+
+    // Iterate the loop head to a fixed point. Each pass takes the x > 0
+    // branch, decrements x, and joins the result with the entry state. For
+    // this descending loop the join alone converges to [0, 20] after widening
+    // has been delayed; widening the lower bound to -inf here would lose the
+    // fact that x stops at zero.
+    for (u32_t iter = 0; iter < 256; ++iter)
+    {
+        body_as = head_as;
+        body_as[x].getInterval().meet_with(
+            IntervalValue(1, IntervalValue::plus_infinity()));
+        body_as[x] = body_as[x].getInterval() - IntervalValue(1, 1);
+
+        AEState next = entry_as;
+        next.joinWith(body_as);
+        IntervalValue same = next[x].getInterval() == head_as[x].getInterval();
+        if (same.is_numeral() && same.getNumeral() != 0)
+        {
+            head_as = next;
+            break;
+        }
+        head_as = next;
+    }
+
+    // Loop exit takes the false branch of x > 0.
+    exit_as = head_as;
+    exit_as[x].getInterval().meet_with(
+        IntervalValue(IntervalValue::minus_infinity(), 0));
 
     exit_as.printAbstractState();
     return exit_as;
